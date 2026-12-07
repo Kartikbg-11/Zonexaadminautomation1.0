@@ -1,0 +1,67 @@
+name: Zonexa login CI and delivery
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Maven framework
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Compile page objects and JUnit tests, then package
+        run: mvn --batch-mode --no-transfer-progress -DskipTests package
+
+  login:
+    name: Verify login and deliver framework
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: zonexa-live-login
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Run the email and mobile OTP test in Chrome
+        env:
+          ZONEXA_DEV_ADMIN_PASSWORD: ${{ secrets.ZONEXA_DEV_ADMIN_PASSWORD }}
+          ZONEXA_DEV_OTP: ${{ secrets.ZONEXA_DEV_OTP }}
+        run: xvfb-run -a mvn --batch-mode --no-transfer-progress -Dtest=LoginTest verify
+      - name: Save the JUnit result
+        if: ${{ !cancelled() && hashFiles('target/surefire-reports/TEST-*.xml') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-results
+          path: target/surefire-reports/TEST-*.xml
+          if-no-files-found: error
+      - name: Deliver the tested Maven project
+        uses: actions/upload-artifact@v4
+        with:
+          name: zonexa-login-pom
+          path: |
+            pom.xml
+            src/
+          if-no-files-found: error
